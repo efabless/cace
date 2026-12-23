@@ -114,7 +114,8 @@ class ParameterNgspice(Parameter):
         # Get the condition names used in the template
         # (and the default values if given)
         conditions_template = self.get_condition_names_used(
-            template_path, escape=True
+            # SPICE templates use literal braces; only Xschem escapes them.
+            template_path, escape=template.endswith('.sch')
         )
 
         dbg(conditions_template)
@@ -179,7 +180,9 @@ class ParameterNgspice(Parameter):
 
         # A schematic is given as template, this means we need
         # to perform the substitutions on the schematic
-        if template_ext == '.sch':
+        # A SPICE template takes the same condition substitution. Xschem is
+        # skipped below, because the substituted file is already the netlist.
+        if template_ext in ('.sch', '.spice'):
 
             if not os.path.isfile(template_path):
                 err(f'Could not find template file {template_path}.')
@@ -198,7 +201,7 @@ class ParameterNgspice(Parameter):
             # Get the condition names used in the template
             # (and the default values if given)
             conditions_template = self.get_condition_names_used(
-                run_template_path, escape=True
+                run_template_path, escape=template_ext == '.sch'
             )
 
             if not conditions_template:
@@ -375,93 +378,94 @@ class ParameterNgspice(Parameter):
                         condition_set,
                         conditions,
                         reserved={},
-                        escape=True,
+                        escape=template_ext == '.sch',
                     )
 
                     # Copy the xschem symbol
                     # and convert to primitive!
 
-                    dname = self.datasheet['name']
-                    xschemname = dname + '.sym'
+                    if template_ext == '.sch':
+                        dname = self.datasheet['name']
+                        xschemname = dname + '.sym'
 
-                    schempath = self.paths['schematic']
-                    symbolfilename = os.path.join(schempath, xschemname)
-                    primfilename = os.path.join(outpath, xschemname)
+                        schempath = self.paths['schematic']
+                        symbolfilename = os.path.join(schempath, xschemname)
+                        primfilename = os.path.join(outpath, xschemname)
 
-                    if not os.path.isfile(symbolfilename):
-                        err(f'Could not find xschem symbol {symbolfilename}.')
-                        self.result_type = ResultType.ERROR
-                        return
+                        if not os.path.isfile(symbolfilename):
+                            err(f'Could not find xschem symbol {symbolfilename}.')
+                            self.result_type = ResultType.ERROR
+                            return
 
-                    with open(symbolfilename, 'r') as ifile:
-                        symboldata = ifile.read()
-                        primdata = symboldata.replace(
-                            'type=subcircuit', 'type=primitive'
+                        with open(symbolfilename, 'r') as ifile:
+                            symboldata = ifile.read()
+                            primdata = symboldata.replace(
+                                'type=subcircuit', 'type=primitive'
+                            )
+
+                        with open(primfilename, 'w') as ofile:
+                            ofile.write(primdata)
+
+                        # Run xschem to convert the testbench schematic
+                        # to a spice netlist
+
+                        # Add the path with the modififed DUT symbol to the search path.
+                        # Note that testbenches use a version of the DUT symbol that is
+                        # marked as "primitive" so that it does not get added to the netlist directly.
+                        # The netlist must be included by a ".include" statement in the testbenches.
+                        tcllist = ['append XSCHEM_LIBRARY_PATH :' + primfilename]
+
+                        # Add the templates path to the search path
+                        # It could be that there are symbols for stimuli generation etc.
+                        tcllist.append(
+                            'append XSCHEM_LIBRARY_PATH :'
+                            + os.path.abspath(self.paths['templates'])
                         )
 
-                    with open(primfilename, 'w') as ofile:
-                        ofile.write(primdata)
+                        tclstr = ' ; '.join(tcllist)
 
-                    # Run xschem to convert the testbench schematic
-                    # to a spice netlist
-
-                    # Add the path with the modififed DUT symbol to the search path.
-                    # Note that testbenches use a version of the DUT symbol that is
-                    # marked as "primitive" so that it does not get added to the netlist directly.
-                    # The netlist must be included by a ".include" statement in the testbenches.
-                    tcllist = ['append XSCHEM_LIBRARY_PATH :' + primfilename]
-
-                    # Add the templates path to the search path
-                    # It could be that there are symbols for stimuli generation etc.
-                    tcllist.append(
-                        'append XSCHEM_LIBRARY_PATH :'
-                        + os.path.abspath(self.paths['templates'])
-                    )
-
-                    tclstr = ' ; '.join(tcllist)
-
-                    # Xschem arguments:
-                    # -n:  Generate a netlist
-                    # -s:  Netlist type is SPICE
-                    # -r:  Bypass readline (because stdin/stdout are piped)
-                    # -x:  No X11 / No GUI window
-                    # -q:  Quit after processing command line
-                    # --tcl: Tcl commands
-                    xschemargs = [
-                        '-n',
-                        '-s',
-                        '-r',
-                        '-x',
-                        '-q',
-                        '--tcl',
-                        tclstr,
-                    ]
-
-                    pdk_root = get_pdk_root()
-                    pdk = get_pdk()
-
-                    # Use the PDK xschemrc file for xschem startup
-                    xschemrcfile = os.path.join(
-                        pdk_root, pdk, 'libs.tech', 'xschem', 'xschemrc'
-                    )
-                    if os.path.isfile(xschemrcfile):
-                        xschemargs.extend(['--rcfile', xschemrcfile])
-                    else:
-                        err(f'No xschemrc file found in the {pdk} PDK.')
-
-                    xschemargs.extend(
-                        [
-                            '-o',
-                            outpath,
-                            '-N',
-                            os.path.splitext(template)[0] + '.spice',
+                        # Xschem arguments:
+                        # -n:  Generate a netlist
+                        # -s:  Netlist type is SPICE
+                        # -r:  Bypass readline (because stdin/stdout are piped)
+                        # -x:  No X11 / No GUI window
+                        # -q:  Quit after processing command line
+                        # --tcl: Tcl commands
+                        xschemargs = [
+                            '-n',
+                            '-s',
+                            '-r',
+                            '-x',
+                            '-q',
+                            '--tcl',
+                            tclstr,
                         ]
-                    )
-                    xschemargs.append(outfile)
 
-                    returncode = self.run_subprocess(
-                        'xschem', xschemargs, cwd=outpath
-                    )
+                        pdk_root = get_pdk_root()
+                        pdk = get_pdk()
+
+                        # Use the PDK xschemrc file for xschem startup
+                        xschemrcfile = os.path.join(
+                            pdk_root, pdk, 'libs.tech', 'xschem', 'xschemrc'
+                        )
+                        if os.path.isfile(xschemrcfile):
+                            xschemargs.extend(['--rcfile', xschemrcfile])
+                        else:
+                            err(f'No xschemrc file found in the {pdk} PDK.')
+
+                        xschemargs.extend(
+                            [
+                                '-o',
+                                outpath,
+                                '-N',
+                                os.path.splitext(template)[0] + '.spice',
+                            ]
+                        )
+                        xschemargs.append(outfile)
+
+                        returncode = self.run_subprocess(
+                            'xschem', xschemargs, cwd=outpath
+                        )
 
                     """if returncode:
                         self.result_type = ResultType.ERROR
@@ -469,10 +473,6 @@ class ParameterNgspice(Parameter):
 
         # We directly got a spice netlist,
         # perform the substitutions on it
-        elif template_ext == '.spice':
-            err('TODO: Implement substitution for spice templates!')
-            self.result_type = ResultType.ERROR
-            return
         else:
             err(f'Unsupported file extension for template: {template}')
 

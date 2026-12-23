@@ -567,6 +567,11 @@ def regenerate_schematic_netlist(datasheet, runtime_options):
 
         # Netlist needs regenerating.  Check for xschem schematic
         if not schemfilename or not os.path.isfile(schemfilename):
+            # A project with no Xschem schematic may supply its SPICE netlist
+            # directly where the schematic netlist would go.
+            if schem_netlist and os.path.isfile(schem_netlist):
+                info('No schematic for project; using the SPICE netlist ' + schem_netlist)
+                return schem_netlist
             if verilog_netlist and os.path.isfile(verilog_netlist):
                 info('No schematic for project.')
                 info(
